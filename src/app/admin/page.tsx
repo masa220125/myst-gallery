@@ -13,6 +13,7 @@ import Link from "next/link";
 import { requireAdminPage } from "@/lib/admin-auth";
 import { getSiteRuntimeSettings } from "@/lib/data";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import type { AnalyticsEventName } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
@@ -29,12 +30,12 @@ interface RecentInquiryRow {
     | null;
 }
 
-const EVENT_LABELS: Record<string, string> = {
+const EVENT_LABELS: Record<AnalyticsEventName, string> = {
   view_artwork: "作品詳細ページの閲覧",
   play_craft_video: "工房動画の再生",
   click_digital_seal: "デジタル落款の閲覧クリック",
   start_inquiry_form: "相談フォームの入力開始",
-  submit_inquiry: "購入相談フォームの送信完了",
+  submit_inquiry_form: "購入相談フォームの送信完了",
   click_whatsapp_cta: "WhatsApp補助窓口のクリック",
   switch_language: "表示言語の切替（EN / JP）",
 };
@@ -51,29 +52,38 @@ function formatDateJa(iso: string | null | undefined): string {
 }
 
 function getInquiryStatusBadge(status: string | null | undefined) {
-  if (!status || status === "new") {
-    return {
-      label: "新着・未対応",
-      className:
-        "border-[var(--color-hanko)]/50 bg-[var(--color-hanko)]/10 text-[var(--color-hanko)]",
-    };
+  switch (status) {
+    case "guided":
+      return {
+        label: "一次案内済",
+        className:
+          "border-[var(--color-border-strong)] bg-[var(--color-washi)] text-[var(--color-sumi)]",
+      };
+    case "in_negotiation":
+      return {
+        label: "商談中",
+        className:
+          "border-[var(--color-sumi)] bg-[var(--color-washi)] text-[var(--color-sumi)]",
+      };
+    case "closed_won":
+      return {
+        label: "成約完了",
+        className:
+          "border-[var(--color-sumi)] bg-[var(--color-sumi)] text-[var(--color-washi)]",
+      };
+    case "closed_lost":
+      return {
+        label: "終了・見送り",
+        className:
+          "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-sumi-muted)]",
+      };
+    default:
+      return {
+        label: "新着・未対応",
+        className:
+          "border-[var(--color-hanko)]/50 bg-[var(--color-hanko)]/10 text-[var(--color-hanko)]",
+      };
   }
-  if (
-    status === "in_progress" ||
-    status === "replied" ||
-    status === "contacted"
-  ) {
-    return {
-      label: "対応中",
-      className:
-        "border-[var(--color-border-strong)] bg-[var(--color-washi)] text-[var(--color-sumi)]",
-    };
-  }
-  return {
-    label: "完了",
-    className:
-      "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-sumi-muted)]",
-  };
 }
 
 export default async function AdminDashboardPage() {
@@ -116,6 +126,7 @@ export default async function AdminDashboardPage() {
     available: 0,
     on_hold: 0,
     sold: 0,
+    archived: 0,
   };
   for (const row of artworks ?? []) {
     const s = (row as { status?: string }).status;
@@ -378,17 +389,19 @@ export default async function AdminDashboardPage() {
           </div>
 
           <dl className="mt-2 divide-y divide-[var(--color-border)] text-xs">
-            {Object.entries(EVENT_LABELS).map(([key, label]) => (
-              <div
-                key={key}
-                className="flex items-center justify-between py-3"
-              >
-                <dt className="text-[var(--color-sumi-muted)]">{label}</dt>
-                <dd className="font-mono text-sm text-[var(--color-sumi)]">
-                  {(eventCounts[key] ?? 0).toLocaleString("en-US")}
-                </dd>
-              </div>
-            ))}
+            {(Object.entries(EVENT_LABELS) as [AnalyticsEventName, string][]).map(
+              ([key, label]) => (
+                <div
+                  key={key}
+                  className="flex items-center justify-between py-3"
+                >
+                  <dt className="text-[var(--color-sumi-muted)]">{label}</dt>
+                  <dd className="font-mono text-sm text-[var(--color-sumi)]">
+                    {(eventCounts[key] ?? 0).toLocaleString("en-US")}
+                  </dd>
+                </div>
+              )
+            )}
           </dl>
 
           <p className="mt-4 text-[11px] leading-relaxed text-[var(--color-sumi-muted)]">
