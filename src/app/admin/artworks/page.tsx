@@ -20,17 +20,19 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 type ArtworkCategory = "flat_light" | "sculptural_functional";
-type ArtworkStatus = "draft" | "available" | "on_hold" | "sold";
+type ArtworkStatus = "draft" | "available" | "on_hold" | "sold" | "archived";
 type MediaType = "image" | "room_image" | "video";
 
 interface AdminArtist {
   id: string;
+  slug?: string;
   name_ja: string;
   name_en: string;
   region_ja: string;
   region_en: string;
   bio_ja: string;
   bio_en: string;
+  is_public?: boolean;
 }
 
 interface AdminMedia {
@@ -53,7 +55,7 @@ interface AdminSeal {
   artist_approved_date: string;
   summary_ja: string;
   summary_en: string;
-  sha256_hash: string;
+  payload_sha256: string;
   chain_status: "pending" | "confirmed";
   tx_reference: string | null;
   anchored_at: string | null;
@@ -107,6 +109,11 @@ const STATUS_BADGE: Record<
     label: "下書き（非公開）",
     className:
       "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-sumi-muted)]",
+  },
+  archived: {
+    label: "アーカイブ（非公開）",
+    className:
+      "border-[var(--color-border)] bg-[var(--color-washi)] text-[var(--color-sumi-muted)]",
   },
 };
 
@@ -378,7 +385,7 @@ export default function AdminArtworksPage() {
           materials_ja: materialsJa.trim(),
           materials_en: materialsEn.trim(),
           dimensions_cm: dimensionsCm.trim(),
-          dimensions_inch: dimensionsInch.trim() || null,
+          dimensions_inch: dimensionsInch.trim(),
           weight_g: weightG.trim()
             ? Math.max(0, Math.trunc(Number(weightG)))
             : null,
@@ -609,6 +616,7 @@ export default function AdminArtworksPage() {
           region_en: artistRegionEn.trim(),
           bio_ja: artistBioJa.trim(),
           bio_en: artistBioEn.trim(),
+          is_public: true,
         }
       );
       setNotice("作家情報を保存しました。");
@@ -656,6 +664,9 @@ export default function AdminArtworksPage() {
     (a, b) => a.sort_order - b.sort_order
   );
   const currentSeal = extractSeal(currentArtwork?.digital_seals);
+
+  const isPublicStatus =
+    status === "available" || status === "on_hold" || status === "sold";
 
   return (
     <div className="space-y-8">
@@ -743,7 +754,7 @@ export default function AdminArtworksPage() {
               <ul className="max-h-[720px] divide-y divide-[var(--color-border)] overflow-y-auto border border-[var(--color-border)] bg-[var(--color-surface)]">
                 {artworks.map((aw) => {
                   const selected = aw.id === selectedArtworkId;
-                  const badge = STATUS_BADGE[aw.status];
+                  const badge = STATUS_BADGE[aw.status] ?? STATUS_BADGE.draft;
                   const seal = extractSeal(aw.digital_seals);
 
                   return (
@@ -788,7 +799,10 @@ export default function AdminArtworksPage() {
                           )}
                           {seal && (
                             <span className="text-[10px] text-[var(--color-hanko)]">
-                              落款:{seal.chain_status === "confirmed" ? "確定" : "処理中"}
+                              落款:
+                              {seal.chain_status === "confirmed"
+                                ? "確定"
+                                : "処理中"}
                             </span>
                           )}
                         </div>
@@ -814,7 +828,7 @@ export default function AdminArtworksPage() {
                     : "新規作品の作成"}
                 </h2>
 
-                {selectedArtworkId && status !== "draft" && (
+                {selectedArtworkId && isPublicStatus && (
                   <Link
                     href={`/ja/artworks/${artworkCode}`}
                     target="_blank"
@@ -829,7 +843,8 @@ export default function AdminArtworksPage() {
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs text-[var(--color-sumi)]">
-                    作品番号（半角英数） <span className="text-[var(--color-hanko)]">*</span>
+                    作品番号（半角英数）{" "}
+                    <span className="text-[var(--color-hanko)]">*</span>
                   </label>
                   <input
                     type="text"
@@ -854,6 +869,7 @@ export default function AdminArtworksPage() {
                     <option value="available">販売中（Available）</option>
                     <option value="on_hold">商談中（On Hold）</option>
                     <option value="sold">ご成約済み（Sold）</option>
+                    <option value="archived">アーカイブ（非公開）</option>
                   </select>
                 </div>
 
@@ -919,7 +935,8 @@ export default function AdminArtworksPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs text-[var(--color-sumi)]">
-                    作品名（日本語） <span className="text-[var(--color-hanko)]">*</span>
+                    作品名（日本語）{" "}
+                    <span className="text-[var(--color-hanko)]">*</span>
                   </label>
                   <input
                     type="text"
@@ -931,7 +948,8 @@ export default function AdminArtworksPage() {
                 </div>
                 <div>
                   <label className="block text-xs text-[var(--color-sumi)]">
-                    作品名（英語） <span className="text-[var(--color-hanko)]">*</span>
+                    作品名（英語）{" "}
+                    <span className="text-[var(--color-hanko)]">*</span>
                   </label>
                   <input
                     type="text"
@@ -946,7 +964,8 @@ export default function AdminArtworksPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs text-[var(--color-sumi)]">
-                    基準価格（日本円 JPY） <span className="text-[var(--color-hanko)]">*</span>
+                    基準価格（日本円 JPY）{" "}
+                    <span className="text-[var(--color-hanko)]">*</span>
                   </label>
                   <input
                     type="number"
@@ -1453,7 +1472,7 @@ export default function AdminArtworksPage() {
                     </div>
 
                     <p className="break-all font-mono text-[11px] text-[var(--color-sumi-muted)]">
-                      SHA-256: {currentSeal.sha256_hash}
+                      SHA-256: {currentSeal.payload_sha256}
                     </p>
                   </div>
                 )}
@@ -1594,7 +1613,8 @@ export default function AdminArtworksPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="block text-xs text-[var(--color-sumi)]">
-                  作家名（日本語） <span className="text-[var(--color-hanko)]">*</span>
+                  作家名（日本語）{" "}
+                  <span className="text-[var(--color-hanko)]">*</span>
                 </label>
                 <input
                   type="text"
@@ -1606,7 +1626,8 @@ export default function AdminArtworksPage() {
               </div>
               <div>
                 <label className="block text-xs text-[var(--color-sumi)]">
-                  作家名（英語） <span className="text-[var(--color-hanko)]">*</span>
+                  作家名（英語）{" "}
+                  <span className="text-[var(--color-hanko)]">*</span>
                 </label>
                 <input
                   type="text"
