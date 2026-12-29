@@ -1,0 +1,140 @@
+@import "tailwindcss";
+
+:root {
+  /* MYST GALLERY 和の品格カラー定義 */
+  --color-washi: #f8f6f1;
+  --color-surface: #ffffff;
+  --color-skeleton: #efece6;
+  --color-border: #e2ddd4;
+  --color-border-strong: #c9c2b5;
+
+  --color-sumi: #1c1b19;
+  --color-sumi-muted: #5c5852;
+  --color-hanko: #8c2d25;
+  --color-hanko-hover: #73231c;
+
+  /* 障子の開閉イメージの静かな減速カーブ */
+  --ease-shoji: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-shoji: 400ms;
+
+  /* フォント変数（Next.js Google Fontsから注入） */
+  --font-serif-ja: var(--font-shippori-mincho), "Shippori Mincho", "Yu Mincho", serif;
+  --font-serif-en: var(--font-cormorant-garamond), "Cormorant Garamond", Georgia, serif;
+  --font-sans-ui: var(--font-inter), var(--font-noto-sans-jp), "Inter", "Noto Sans JP", sans-serif;
+}
+
+@theme inline {
+  --color-washi: var(--color-washi);
+  --color-surface: var(--color-surface);
+  --color-skeleton: var(--color-skeleton);
+  --color-border: var(--color-border);
+  --color-sumi: var(--color-sumi);
+  --color-sumi-muted: var(--color-sumi-muted);
+  --color-hanko: var(--color-hanko);
+  --color-hanko-hover: var(--color-hanko-hover);
+  --font-serif-ja: var(--font-serif-ja);
+  --font-serif-en: var(--font-serif-en);
+  --font-sans-ui: var(--font-sans-ui);
+}
+
+html {
+  background-color: var(--color-washi);
+  color: var(--color-sumi);
+  font-size: 16px;
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
+body {
+  background-color: var(--color-washi);
+  color: var(--color-sumi);
+  font-family: var(--font-sans-ui);
+  line-height: 1.85;
+  min-height: 100dvh;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 言語別セリフ書体ルール */
+.font-ja-serif {
+  font-family: var(--font-serif-ja);
+  line-height: 1.9;
+  letter-spacing: 0.03em;
+}
+
+.font-en-serif {
+  font-family: var(--font-serif-en);
+  line-height: 1.5;
+  letter-spacing: 0.025em;
+}
+
+.font-ui {
+  font-family: var(--font-sans-ui);
+}
+
+/* 静かなトランジション（バウンス・浮き上がり禁止） */
+.transition-shoji {
+  transition-property: color, background-color, border-color, opacity;
+  transition-duration: var(--duration-shoji);
+  transition-timing-function: var(--ease-shoji);
+}
+
+/* 静かな和紙スケルトン（回転スピナー禁止・CLSゼロ） */
+@keyframes washi-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.skeleton-washi {
+  background-color: var(--color-skeleton);
+  animation: washi-pulse 2.2s var(--ease-shoji) infinite;
+}
+
+/* キーボードフォーカス視認性（アクセシビリティ95+対策） */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-hanko);
+  outline-offset: 2px;
+}
+
+/* デジタル落款証明書：A4縦1枚印刷対応 */
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
+@media print {
+  html,
+  body {
+    background-color: #ffffff !important;
+    color: #1c1b19 !important;
+    font-size: 11pt !important;
+    line-height: 1.55 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-certificate {
+    box-shadow: none !important;
+    border: 1px solid #c9c2b5 !important;
+    background-color: #ffffff !important;
+    padding: 10mm !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
