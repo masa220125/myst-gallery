@@ -13,8 +13,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { SITE_CONFIG } from "@/lib/constants";
-
-type NormalizedInquiryStatus = "new" | "in_progress" | "closed";
+import type { InquiryStatus } from "@/types/database";
 
 interface RelatedArtworkInfo {
   artwork_code?: string;
@@ -33,36 +32,22 @@ interface AdminInquiry {
   message?: string | null;
   locale?: string | null;
   status?: string | null;
-  admin_note?: string | null;
-  admin_notes?: string | null;
-  internal_note?: string | null;
-  notes?: string | null;
+  internal_memo?: string | null;
   last_contacted_at?: string | null;
   created_at?: string | null;
   artworks?: RelatedArtworkInfo | RelatedArtworkInfo[] | null;
 }
 
-function normalizeStatus(
-  raw: string | null | undefined
-): NormalizedInquiryStatus {
-  if (raw === "in_progress" || raw === "replied" || raw === "contacted") {
-    return "in_progress";
+function normalizeStatus(raw: string | null | undefined): InquiryStatus {
+  switch (raw) {
+    case "guided":
+    case "in_negotiation":
+    case "closed_won":
+    case "closed_lost":
+      return raw;
+    default:
+      return "new";
   }
-  if (raw === "closed" || raw === "completed" || raw === "resolved") {
-    return "closed";
-  }
-  return "new";
-}
-
-function extractAdminNote(row: AdminInquiry | null): string {
-  if (!row) return "";
-  return (
-    row.admin_notes ??
-    row.admin_note ??
-    row.internal_note ??
-    row.notes ??
-    ""
-  );
 }
 
 function extractArtwork(
@@ -101,7 +86,7 @@ function getContactMethodLabel(method: string | null | undefined): string {
 }
 
 const STATUS_CONFIG: Record<
-  NormalizedInquiryStatus,
+  InquiryStatus,
   { label: string; className: string }
 > = {
   new: {
@@ -109,13 +94,23 @@ const STATUS_CONFIG: Record<
     className:
       "border-[var(--color-hanko)]/50 bg-[var(--color-hanko)]/10 text-[var(--color-hanko)]",
   },
-  in_progress: {
-    label: "対応中",
+  guided: {
+    label: "一次案内済",
     className:
       "border-[var(--color-border-strong)] bg-[var(--color-washi)] text-[var(--color-sumi)]",
   },
-  closed: {
-    label: "完了",
+  in_negotiation: {
+    label: "商談中",
+    className:
+      "border-[var(--color-sumi)] bg-[var(--color-washi)] text-[var(--color-sumi)]",
+  },
+  closed_won: {
+    label: "成約完了",
+    className:
+      "border-[var(--color-sumi)] bg-[var(--color-sumi)] text-[var(--color-washi)]",
+  },
+  closed_lost: {
+    label: "終了・見送り",
     className:
       "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-sumi-muted)]",
   },
@@ -130,27 +125,26 @@ export default function AdminInquiriesPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [filterStatus, setFilterStatus] = useState<
-    "all" | NormalizedInquiryStatus
-  >("all");
+  const [filterStatus, setFilterStatus] = useState<"all" | InquiryStatus>(
+    "all"
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   // 編集フォーム用ステート
-  const [editStatus, setEditStatus] =
-    useState<NormalizedInquiryStatus>("new");
-  const [editNote, setEditNote] = useState("");
+  const [editStatus, setEditStatus] = useState<InquiryStatus>("new");
+  const [editMemo, setEditMemo] = useState("");
 
   const selectInquiry = useCallback((row: AdminInquiry | null) => {
     if (!row) {
       setSelectedId(null);
       setEditStatus("new");
-      setEditNote("");
+      setEditMemo("");
       return;
     }
     setSelectedId(row.id);
     setEditStatus(normalizeStatus(row.status));
-    setEditNote(extractAdminNote(row));
+    setEditMemo(row.internal_memo ?? "");
   }, []);
 
   const loadInquiries = useCallback(
@@ -190,7 +184,8 @@ export default function AdminInquiriesPage() {
 
         const targetId = focusId !== undefined ? focusId : selectedId;
         if (targetId) {
-          const found = list.find((item) => item.id === targetId) ?? list[0] ?? null;
+          const found =
+            list.find((item) => item.id === targetId) ?? list[0] ?? null;
           selectInquiry(found);
         } else if (list.length > 0) {
           selectInquiry(list[0]);
@@ -199,7 +194,9 @@ export default function AdminInquiriesPage() {
         }
       } catch (err) {
         setErrorMsg(
-          err instanceof Error ? err.message : "読み込み中にエラーが発生しました。"
+          err instanceof Error
+            ? err.message
+            : "読み込み中にエラーが発生しました。"
         );
       } finally {
         setLoading(false);
@@ -215,7 +212,14 @@ export default function AdminInquiriesPage() {
   }, []);
 
   const counts = useMemo(() => {
-    const acc = { all: inquiries.length, new: 0, in_progress: 0, closed: 0 };
+    const acc = {
+      all: inquiries.length,
+      new: 0,
+      guided: 0,
+      in_negotiation: 0,
+      closed_won: 0,
+      closed_lost: 0,
+    };
     for (const item of inquiries) {
       acc[normalizeStatus(item.status)] += 1;
     }
@@ -269,7 +273,7 @@ export default function AdminInquiriesPage() {
           payload: {
             id: selectedInquiry.id,
             status: editStatus,
-            admin_note: editNote,
+            internal_memo: editMemo,
           },
         }),
       });
@@ -404,14 +408,22 @@ export default function AdminInquiriesPage() {
       )}
 
       {/* フィルター＆検索バー */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div className="flex flex-wrap gap-2">
           {(
             [
               { key: "all", label: `すべて（${counts.all}）` },
-              { key: "new", label: `新着・未対応（${counts.new}）` },
-              { key: "in_progress", label: `対応中（${counts.in_progress}）` },
-              { key: "closed", label: `完了（${counts.closed}）` },
+              { key: "new", label: `新着（${counts.new}）` },
+              { key: "guided", label: `一次案内済（${counts.guided}）` },
+              {
+                key: "in_negotiation",
+                label: `商談中（${counts.in_negotiation}）`,
+              },
+              { key: "closed_won", label: `成約完了（${counts.closed_won}）` },
+              {
+                key: "closed_lost",
+                label: `終了・見送り（${counts.closed_lost}）`,
+              },
             ] as const
           ).map((tab) => {
             const active = filterStatus === tab.key;
@@ -420,7 +432,7 @@ export default function AdminInquiriesPage() {
                 key={tab.key}
                 type="button"
                 onClick={() => setFilterStatus(tab.key)}
-                className={`cursor-pointer border px-3.5 py-2 text-xs tracking-[0.06em] transition-shoji ${
+                className={`cursor-pointer border px-3 py-1.5 text-xs tracking-[0.06em] transition-shoji ${
                   active
                     ? "border-[var(--color-sumi)] bg-[var(--color-sumi)] text-[var(--color-washi)]"
                     : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-sumi-muted)] hover:text-[var(--color-sumi)]"
@@ -432,7 +444,7 @@ export default function AdminInquiriesPage() {
           })}
         </div>
 
-        <div className="relative w-full sm:w-72">
+        <div className="relative w-full lg:w-72">
           <Search
             size={14}
             className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--color-sumi-muted)]"
@@ -673,29 +685,35 @@ export default function AdminInquiriesPage() {
                     id="inquiry-status-select"
                     value={editStatus}
                     onChange={(e) =>
-                      setEditStatus(e.target.value as NormalizedInquiryStatus)
+                      setEditStatus(e.target.value as InquiryStatus)
                     }
                     className="mt-1.5 w-full border border-[var(--color-border)] bg-[var(--color-washi)]/40 px-3 py-2 text-xs text-[var(--color-sumi)]"
                   >
                     <option value="new">新着・未対応（New）</option>
-                    <option value="in_progress">対応中・見積案内中（In Progress）</option>
-                    <option value="closed">対応完了・クローズ（Closed）</option>
+                    <option value="guided">一次案内済（Guided）</option>
+                    <option value="in_negotiation">
+                      商談・見積進行中（In Negotiation）
+                    </option>
+                    <option value="closed_won">成約完了（Closed Won）</option>
+                    <option value="closed_lost">
+                      終了・見送り（Closed Lost）
+                    </option>
                   </select>
                 </div>
 
                 <div>
                   <label
-                    htmlFor="inquiry-admin-note"
+                    htmlFor="inquiry-internal-memo"
                     className="block text-xs font-medium text-[var(--color-sumi)]"
                   >
                     社内対応メモ（お客さまには公開されません）
                   </label>
                   <textarea
-                    id="inquiry-admin-note"
+                    id="inquiry-internal-memo"
                     rows={3}
                     maxLength={4000}
-                    value={editNote}
-                    onChange={(e) => setEditNote(e.target.value)}
+                    value={editMemo}
+                    onChange={(e) => setEditMemo(e.target.value)}
                     placeholder="見積送付日、希望配送方法、商談メモなどを記録できます。"
                     className="mt-1.5 w-full border border-[var(--color-border)] bg-[var(--color-washi)]/40 px-3 py-2 text-xs leading-relaxed text-[var(--color-sumi)]"
                   />
