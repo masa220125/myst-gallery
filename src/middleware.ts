@@ -1,4 +1,4 @@
-import { createServerClient } from "@supabase/ssr";
+import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import {
   DEFAULT_LOCALE,
@@ -63,7 +63,13 @@ export async function middleware(request: NextRequest) {
         getAll() {
           return request.cookies.getAll();
         },
-        setAll(cookiesToSet) {
+        setAll(
+          cookiesToSet: {
+            name: string;
+            value: string;
+            options?: CookieOptions;
+          }[]
+        ) {
           cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );
@@ -85,7 +91,6 @@ export async function middleware(request: NextRequest) {
     } = await supabase.auth.getUser();
 
     const isLoginPage = pathname === "/admin/login";
-    const isMfaPage = pathname === "/admin/mfa";
 
     if (!user && !isLoginPage) {
       const loginUrl = request.nextUrl.clone();
@@ -94,14 +99,15 @@ export async function middleware(request: NextRequest) {
       return NextResponse.redirect(loginUrl);
     }
 
-    if (user && !isLoginPage && !isMfaPage) {
+    if (user && !isLoginPage) {
       const { data: aalData } =
         await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
 
-      if (aalData?.currentLevel !== "aal2") {
+      // MFA登録済みなのに未通過（aal1）のときのみMFA認証ステップへ誘導
+      if (aalData?.nextLevel === "aal2" && aalData?.currentLevel !== "aal2") {
         const mfaUrl = request.nextUrl.clone();
-        mfaUrl.pathname = "/admin/mfa";
-        mfaUrl.search = "";
+        mfaUrl.pathname = "/admin/login";
+        mfaUrl.search = "?step=mfa";
         return NextResponse.redirect(mfaUrl);
       }
     }
