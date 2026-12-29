@@ -234,7 +234,7 @@ export default async function DigitalSealPage({
                 {isJa ? "SHA-256 ハッシュ値" : "SHA-256 Digest"}
               </dt>
               <dd className="break-all font-mono text-xs leading-relaxed text-[var(--color-sumi)] sm:col-span-2">
-                {seal.sha256_hash}
+                {seal.payload_sha256}
               </dd>
             </div>
 
@@ -265,7 +265,7 @@ export default async function DigitalSealPage({
           <SealProofActions
             locale={locale}
             sealCode={seal.seal_code}
-            sha256Hash={seal.sha256_hash}
+            sha256Hash={seal.payload_sha256}
             otsProofBase64={seal.ots_proof_base64}
             verificationUrl={seal.verification_url}
           />
