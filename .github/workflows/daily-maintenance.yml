@@ -1,0 +1,89 @@
+name: Daily Maintenance
+
+on:
+  schedule:
+    # 毎日 03:15 JST（18:15 UTC）に自動実行（毎時00分の混雑時間帯を回避）
+    - cron: "15 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-maintenance
+  cancel-in-progress: false
+
+jobs:
+  run-maintenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger maintenance API endpoint
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SITE_URL:-}" ] || [ -z "${CRON_SECRET:-}" ]; then
+            echo "Error: GitHub Secrets (SITE_URL / CRON_SECRET) が未設定です。"
+            exit 1
+          fi
+
+          BASE_URL="${SITE_URL%/}"
+
+          if [ -f "src/app/api/cron/daily-maintenance/route.ts" ]; then
+            ENDPOINT_PATH="/api/cron/daily-maintenance"
+          elif [ -f "src/app/api/cron/maintenance/route.ts" ]; then
+            ENDPOINT_PATH="/api/cron/maintenance"
+          elif [ -f "src/app/api/cron/daily/route.ts" ]; then
+            ENDPOINT_PATH="/api/cron/daily"
+          elif [ -f "src/app/api/cron/route.ts" ]; then
+            ENDPOINT_PATH="/api/cron"
+          else
+            ENDPOINT_PATH="/api/maintenance"
+          fi
+
+          ROUTE_FILE="src/app${ENDPOINT_PATH}/route.ts"
+          if [ -f "$ROUTE_FILE" ] && grep -q "export async function POST" "$ROUTE_FILE"; then
+            HTTP_METHOD="POST"
+          else
+            HTTP_METHOD="GET"
+          fi
+
+          TARGET_URL="${BASE_URL}${ENDPOINT_PATH}"
+          echo "Calling ${HTTP_METHOD} ${ENDPOINT_PATH} ..."
+
+          if [ "$HTTP_METHOD" = "POST" ]; then
+            HTTP_STATUS=$(curl -sS -o /tmp/maintenance-res.json -w "%{http_code}" \
+              -X POST "${TARGET_URL}" \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              -H "x-cron-secret: ${CRON_SECRET}" \
+              -H "Content-Type: application/json" \
+              -d '{}' \
+              --max-time 60)
+          else
+            HTTP_STATUS=$(curl -sS -o /tmp/maintenance-res.json -w "%{http_code}" \
+              -X GET "${TARGET_URL}" \
+              -H "Authorization: Bearer ${CRON_SECRET}" \
+              -H "x-cron-secret: ${CRON_SECRET}" \
+              --max-time 60)
+          fi
+
+          echo "HTTP Status: ${HTTP_STATUS}"
+          cat /tmp/maintenance-res.json || true
+          echo ""
+
+          if [ "${HTTP_STATUS}" -ge 300 ] && [ "${HTTP_STATUS}" -lt 400 ]; then
+            echo "Redirect detected (${HTTP_STATUS}). SITE_URL にはリダイレクト後の正規URL（https://...）を設定してください。"
+            exit 1
+          fi
+
+          if [ "${HTTP_STATUS}" -lt 200 ] || [ "${HTTP_STATUS}" -ge 300 ]; then
+            echo "Maintenance request failed with status ${HTTP_STATUS}"
+            exit 1
+          fi
