@@ -10,17 +10,35 @@ import {
   submitToOpenTimestamps,
 } from "@/lib/ots";
 import { createServiceRoleClient } from "@/lib/supabase/server";
+import type { SealRevisionLog } from "@/types/database";
 
 const MEDIA_BUCKET = "artwork-media";
 
+function generateArtistSlug(nameEn: string): string {
+  const base = nameEn
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return base ? `${base}-${suffix}` : `artist-${Date.now().toString(36)}`;
+}
+
 const artistSchema = z.object({
   id: z.string().uuid().optional().nullable(),
+  slug: z
+    .string()
+    .trim()
+    .max(80)
+    .regex(/^[a-z0-9-]*$/)
+    .optional(),
   name_ja: z.string().trim().min(1).max(120),
   name_en: z.string().trim().min(1).max(120),
   region_ja: z.string().trim().max(120).default(""),
   region_en: z.string().trim().max(120).default(""),
   bio_ja: z.string().trim().max(4000).default(""),
   bio_en: z.string().trim().max(4000).default(""),
+  is_public: z.boolean().default(true),
 });
 
 const artworkSchema = z.object({
@@ -33,7 +51,7 @@ const artworkSchema = z.object({
     .regex(/^[A-Za-z0-9-_]+$/),
   artist_id: z.string().uuid().nullable().optional(),
   category: z.enum(["flat_light", "sculptural_functional"]),
-  status: z.enum(["draft", "available", "on_hold", "sold"]),
+  status: z.enum(["draft", "available", "on_hold", "sold", "archived"]),
   title_ja: z.string().trim().min(1).max(200),
   title_en: z.string().trim().min(1).max(200),
   story_ja: z.string().trim().max(8000).default(""),
@@ -41,7 +59,7 @@ const artworkSchema = z.object({
   materials_ja: z.string().trim().max(500).default(""),
   materials_en: z.string().trim().max(500).default(""),
   dimensions_cm: z.string().trim().max(200).default(""),
-  dimensions_inch: z.string().trim().max(200).nullable().optional(),
+  dimensions_inch: z.string().trim().max(200).default(""),
   weight_g: z.number().int().nonnegative().nullable().optional(),
   price_jpy: z.number().int().nonnegative(),
   price_usd_override: z.number().int().nonnegative().nullable().optional(),
@@ -60,6 +78,8 @@ const addMediaSchema = z.object({
   subtitle_ja_url: z.string().trim().url().nullable().optional(),
   alt_ja: z.string().trim().max(300).default(""),
   alt_en: z.string().trim().max(300).default(""),
+  width: z.number().int().positive().default(1600),
+  height: z.number().int().positive().default(1200),
   sort_order: z.number().int().default(0),
 });
 
@@ -81,12 +101,19 @@ const issueSealSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/),
   summary_ja: z.string().trim().min(1).max(2000),
   summary_en: z.string().trim().min(1).max(2000),
+  revision_reason: z.string().trim().max(300).optional(),
 });
 
 const updateInquirySchema = z.object({
   id: z.string().uuid(),
-  status: z.enum(["new", "in_progress", "closed"]),
-  admin_note: z.string().trim().max(4000).optional(),
+  status: z.enum([
+    "new",
+    "guided",
+    "in_negotiation",
+    "closed_won",
+    "closed_lost",
+  ]),
+  internal_memo: z.string().trim().max(4000).optional(),
 });
 
 const updateSettingsSchema = z.object({
@@ -116,18 +143,20 @@ export async function GET(request: NextRequest) {
 
   try {
     if (resource === "artworks") {
-      const [{ data: artworks, error: artworksErr }, { data: artists, error: artistsErr }] =
-        await Promise.all([
-          supabase
-            .from("artworks")
-            .select("*, artists(*), artwork_media(*), digital_seals(*)")
-            .order("display_order", { ascending: true })
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("artists")
-            .select("*")
-            .order("created_at", { ascending: false }),
-        ]);
+      const [
+        { data: artworks, error: artworksErr },
+        { data: artists, error: artistsErr },
+      ] = await Promise.all([
+        supabase
+          .from("artworks")
+          .select("*, artists(*), artwork_media(*), digital_seals(*)")
+          .order("display_order", { ascending: true })
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("artists")
+          .select("*")
+          .order("created_at", { ascending: false }),
+      ]);
 
       if (artworksErr) throw new Error(artworksErr.message);
       if (artistsErr) throw new Error(artistsErr.message);
@@ -155,7 +184,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, settings });
     }
 
-    // デフォルト: dashboard 集計
     const thirtyDaysAgoIso = new Date(
       Date.now() - 30 * 24 * 60 * 60 * 1000
     ).toISOString();
@@ -189,6 +217,7 @@ export async function GET(request: NextRequest) {
       available: 0,
       on_hold: 0,
       sold: 0,
+      archived: 0,
     };
     for (const row of artworks ?? []) {
       const s = (row as { status?: string }).status;
@@ -216,7 +245,8 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Failed to fetch admin data";
+    const message =
+      err instanceof Error ? err.message : "Failed to fetch admin data";
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
@@ -251,11 +281,12 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        const { id, ...fields } = parsed.data;
+        const { id, slug, ...fields } = parsed.data;
         if (id) {
+          const updatePayload = slug ? { ...fields, slug } : fields;
           const { data, error } = await supabase
             .from("artists")
-            .update(fields)
+            .update(updatePayload)
             .eq("id", id)
             .select("*")
             .single();
@@ -263,9 +294,10 @@ export async function POST(request: NextRequest) {
           revalidatePath("/", "layout");
           return NextResponse.json({ ok: true, artist: data });
         } else {
+          const finalSlug = slug || generateArtistSlug(fields.name_en);
           const { data, error } = await supabase
             .from("artists")
-            .insert(fields)
+            .insert({ ...fields, slug: finalSlug })
             .select("*")
             .single();
           if (error) throw new Error(error.message);
@@ -300,15 +332,25 @@ export async function POST(request: NextRequest) {
         const normalized = {
           ...fields,
           artist_id: fields.artist_id || null,
-          dimensions_inch: fields.dimensions_inch?.trim() || null,
+          dimensions_inch: fields.dimensions_inch.trim(),
           weight_g: fields.weight_g ?? null,
           price_usd_override: fields.price_usd_override ?? null,
         };
 
         if (id) {
+          const { data: existing } = await supabase
+            .from("artworks")
+            .select("published_at")
+            .eq("id", id)
+            .maybeSingle();
+
+          const publishedAt =
+            existing?.published_at ??
+            (normalized.status !== "draft" ? new Date().toISOString() : null);
+
           const { data, error } = await supabase
             .from("artworks")
-            .update(normalized)
+            .update({ ...normalized, published_at: publishedAt })
             .eq("id", id)
             .select("*")
             .single();
@@ -316,9 +358,11 @@ export async function POST(request: NextRequest) {
           revalidatePath("/", "layout");
           return NextResponse.json({ ok: true, artwork: data });
         } else {
+          const publishedAt =
+            normalized.status !== "draft" ? new Date().toISOString() : null;
           const { data, error } = await supabase
             .from("artworks")
-            .insert(normalized)
+            .insert({ ...normalized, published_at: publishedAt })
             .select("*")
             .single();
           if (error) throw new Error(error.message);
@@ -405,6 +449,8 @@ export async function POST(request: NextRequest) {
             subtitle_ja_url: parsed.data.subtitle_ja_url || null,
             alt_ja: parsed.data.alt_ja,
             alt_en: parsed.data.alt_en,
+            width: parsed.data.width,
+            height: parsed.data.height,
             sort_order: parsed.data.sort_order,
           })
           .select("*")
@@ -456,7 +502,7 @@ export async function POST(request: NextRequest) {
           Array.isArray(rawArtist) ? rawArtist[0] : rawArtist
         ) as { name_ja?: string; name_en?: string } | null;
 
-        const sha256Hash = await computeSealPayloadSha256({
+        const payloadSha256 = await computeSealPayloadSha256({
           artworkCode: artwork.artwork_code,
           artistNameJa: artistObj?.name_ja ?? "",
           artistNameEn: artistObj?.name_en ?? "",
@@ -465,30 +511,44 @@ export async function POST(request: NextRequest) {
           summaryEn: parsed.data.summary_en,
         });
 
-        const ots = await submitToOpenTimestamps(sha256Hash);
+        const ots = await submitToOpenTimestamps(payloadSha256);
         const txRef = ots.calendarUrl
           ? `OpenTimestamps submitted (${ots.calendarUrl})`
           : null;
 
         const { data: existingSeal } = await supabase
           .from("digital_seals")
-          .select("id, seal_code")
+          .select("id, seal_code, revision_logs")
           .eq("artwork_id", artwork.id)
           .maybeSingle();
 
         if (existingSeal) {
+          const prevLogs = Array.isArray(existingSeal.revision_logs)
+            ? (existingSeal.revision_logs as SealRevisionLog[])
+            : [];
+          const nextLogs: SealRevisionLog[] = [
+            ...prevLogs,
+            {
+              timestamp: new Date().toISOString(),
+              reason: parsed.data.revision_reason || "Admin record update",
+              payload_sha256: payloadSha256,
+            },
+          ];
+
           const { data: updated, error: updateErr } = await supabase
             .from("digital_seals")
             .update({
               artist_approved_date: parsed.data.artist_approved_date,
               summary_ja: parsed.data.summary_ja,
               summary_en: parsed.data.summary_en,
-              sha256_hash: sha256Hash,
+              payload_sha256: payloadSha256,
+              chain_type: "bitcoin_ots",
               chain_status: "pending",
               ots_proof_base64: ots.otsProofBase64,
               tx_reference: txRef,
               verification_url: ots.verificationUrl,
               anchored_at: null,
+              revision_logs: nextLogs,
             })
             .eq("id", existingSeal.id)
             .select("*")
@@ -499,6 +559,14 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ ok: true, seal: updated });
         }
 
+        const initialLogs: SealRevisionLog[] = [
+          {
+            timestamp: new Date().toISOString(),
+            reason: "Initial seal issuance",
+            payload_sha256: payloadSha256,
+          },
+        ];
+
         const { data: inserted, error: insertErr } = await supabase
           .from("digital_seals")
           .insert({
@@ -507,12 +575,14 @@ export async function POST(request: NextRequest) {
             artist_approved_date: parsed.data.artist_approved_date,
             summary_ja: parsed.data.summary_ja,
             summary_en: parsed.data.summary_en,
-            sha256_hash: sha256Hash,
+            payload_sha256: payloadSha256,
+            chain_type: "bitcoin_ots",
             chain_status: "pending",
             ots_proof_base64: ots.otsProofBase64,
             tx_reference: txRef,
             verification_url: ots.verificationUrl,
             anchored_at: null,
+            revision_logs: initialLogs,
           })
           .select("*")
           .single();
@@ -539,7 +609,7 @@ export async function POST(request: NextRequest) {
         }
 
         if (!seal.ots_proof_base64) {
-          const ots = await submitToOpenTimestamps(seal.sha256_hash);
+          const ots = await submitToOpenTimestamps(seal.payload_sha256);
           const { data: resubmitted, error: reErr } = await supabase
             .from("digital_seals")
             .update({
@@ -597,68 +667,22 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        const { data: existingRow, error: fetchErr } = await supabase
+        const { data, error } = await supabase
           .from("inquiries")
-          .select("*")
+          .update({
+            status: parsed.data.status,
+            internal_memo:
+              parsed.data.internal_memo !== undefined
+                ? parsed.data.internal_memo || null
+                : undefined,
+            last_contacted_at: new Date().toISOString(),
+          })
           .eq("id", parsed.data.id)
-          .maybeSingle();
+          .select("*")
+          .single();
 
-        if (fetchErr || !existingRow) {
-          return NextResponse.json(
-            { error: "Inquiry not found" },
-            { status: 404 }
-          );
-        }
-
-        const baseUpdate: Record<string, unknown> = {
-          last_contacted_at: new Date().toISOString(),
-        };
-
-        if (parsed.data.admin_note !== undefined) {
-          if ("admin_notes" in existingRow) {
-            baseUpdate.admin_notes = parsed.data.admin_note || null;
-          } else if ("admin_note" in existingRow) {
-            baseUpdate.admin_note = parsed.data.admin_note || null;
-          } else if ("internal_note" in existingRow) {
-            baseUpdate.internal_note = parsed.data.admin_note || null;
-          } else if ("notes" in existingRow) {
-            baseUpdate.notes = parsed.data.admin_note || null;
-          }
-        }
-
-        // DBのCHECK制約名ゆれ（in_progress/replied, closed/completed）に安全対応
-        const candidates =
-          parsed.data.status === "in_progress"
-            ? ["in_progress", "replied", "contacted"]
-            : parsed.data.status === "closed"
-              ? ["closed", "completed", "resolved"]
-              : ["new"];
-
-        let updatedRow: unknown = null;
-        let lastError: string | null = null;
-
-        for (const candidate of candidates) {
-          const { data, error } = await supabase
-            .from("inquiries")
-            .update({ ...baseUpdate, status: candidate })
-            .eq("id", parsed.data.id)
-            .select("*")
-            .single();
-
-          if (!error) {
-            updatedRow = data;
-            lastError = null;
-            break;
-          }
-          lastError = error.message;
-          if (error.code !== "23514") break;
-        }
-
-        if (lastError || !updatedRow) {
-          throw new Error(lastError || "Failed to update inquiry");
-        }
-
-        return NextResponse.json({ ok: true, inquiry: updatedRow });
+        if (error) throw new Error(error.message);
+        return NextResponse.json({ ok: true, inquiry: data });
       }
 
       case "redact_inquiry_pii": {
